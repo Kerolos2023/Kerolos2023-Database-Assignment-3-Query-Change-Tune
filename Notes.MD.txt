@@ -1,0 +1,394 @@
+## Task 6 — Execution Plan Analysis
+
+The query returned 15 rows as requested.
+
+The actual execution plan used a Clustered Index Scan on `Invoices`, a Nested Loops Inner Join, a Clustered Index Seek on `StudentProfiles`, a Sort operation, Parallelism (Gather Streams), and a Top operator.
+
+The optimizer estimated 43,532 rows for the Invoices Scan, while the actual number was 50,427 rows. The Sort operator estimated 15 rows but processed 111 rows. The StudentProfiles Seek estimated 16 rows but returned 111 rows.
+
+These differences indicate cardinality estimation errors, which can influence the optimizer's execution plan decisions.
+
+### IO Statistics
+
+- Invoices: 2,674 logical reads.
+- StudentProfiles: 332 logical reads.
+- Total logical reads: 3,006.
+- Physical reads: 0.
+- Worktable logical reads: 0.
+
+### Time Statistics
+
+- CPU time: 109 ms.
+- Elapsed time: 76 ms.
+
+The CPU time was higher than the elapsed time, which is consistent with parallel execution.
+
+### Conclusion
+
+The initial predictions were mostly correct. However, I did not predict the exact Nested Loops algorithm or the Parallelism operator. The largest differences between estimated and actual row counts appeared in the Sort, Nested Loops, and StudentProfiles Seek operators.
+
+The execution plan and statistics help identify how SQL Server processes the query and how much work it performs.
+
+
+
+
+
+
+### Task 7.1 — Optimize Date Filtering
+
+**Problem:**
+
+The original query used `YEAR()` and `MONTH()` functions on the `CreatedAtUtc` column. This made the predicate non-SARGable and prevented efficient index range access.
+
+**Original Query:**
+
+```sql
+SELECT Id, Email
+FROM [identity].[Users]
+WHERE YEAR(CreatedAtUtc) = 2026
+  AND MONTH(CreatedAtUtc) = 3;
+```
+
+**Optimized Query:**
+
+```sql
+SELECT Id, Email
+FROM [identity].[Users]
+WHERE CreatedAtUtc >= '20260301'
+  AND CreatedAtUtc < '20260401';
+```
+
+**Performance Comparison:**
+
+| Measurement | Before | After |
+|---|---:|---:|
+| Rows returned | 1,054 | 1,054 |
+| Logical Reads | 1,006 | 13 |
+| CPU Time | 125 ms | 0 ms |
+| Elapsed Time | 236 ms | 93 ms |
+
+**Analysis:**
+
+The optimized query reduced logical reads from 1,006 to 13, approximately a 98.7% reduction.
+
+The range predicate allows SQL Server to use the `IX_Users_CreatedAtUtc` index more efficiently.
+
+Both queries returned the same number of rows. The optimized query significantly reduced logical reads.
+
+
+
+
+
+### Task 7.2 — Optimize Date Difference Filtering
+
+**Problem:**
+
+The original query used `DATEDIFF()` on the `PaidAtUtc` column. This made the predicate non-SARGable and prevented efficient index range access.
+
+**Original Query:**
+
+```sql
+SELECT Id, InvoiceId, Amount
+FROM finance.Payments
+WHERE DATEDIFF(DAY, PaidAtUtc, SYSUTCDATETIME()) <= 30;
+```
+
+**Optimized Query:**
+
+```sql
+SELECT Id, InvoiceId, Amount
+FROM finance.Payments
+WHERE PaidAtUtc >= DATEADD(
+    DAY,
+    -30,
+    CONVERT(date, SYSUTCDATETIME())
+);
+```
+
+**Performance Comparison:**
+
+| Measurement | Before | After |
+|---|---:|---:|
+| Rows returned | 0 | 0 |
+| Logical Reads | 599 | 3 |
+| CPU Time | 47 ms | 0 ms |
+| Elapsed Time | 53 ms | 2 ms |
+
+**Analysis:**
+
+The optimized query reduced logical reads from 599 to 3, approximately a 99.5% reduction.
+
+The direct date range predicate allows SQL Server to use `IX_Payments_PaidAtUtc` more efficiently.
+
+Both queries returned zero rows, preserving the result for the current dataset.
+
+
+
+### Task 7.3 — Optimize String Filtering
+
+**Problem:**
+
+The original query used `LEFT()` on the `LastName` column, making the predicate non-SARGable.
+
+**Original Query:**
+
+```sql
+SELECT Id, FirstName, LastName
+FROM [identity].[Users]
+WHERE LEFT(LastName, 3) = N'Abd';
+```
+
+**Optimized Query:**
+
+```sql
+SELECT Id, FirstName, LastName
+FROM [identity].[Users]
+WHERE LastName LIKE N'Abd%';
+```
+
+**Performance Comparison:**
+
+| Measurement | Before | After |
+|---|---:|---:|
+| Rows returned | 839 | 839 |
+| Logical Reads | 1,267 | 20 |
+| CPU Time | 47 ms | 0 ms |
+| Elapsed Time | 114 ms | 108 ms |
+
+**Analysis:**
+
+The optimized query reduced logical reads from 1,267 to 20, approximately a 98.4% reduction.
+
+The `LIKE N'Abd%'` predicate allows SQL Server to use the `IX_Users_LastName` index more efficiently.
+
+
+
+### Task 7.4 — Optimize Arithmetic Conditions
+
+**Problem:**
+
+The original query performed arithmetic on the indexed `Id` column, making the predicate non-SARGable.
+
+**Original Query:**
+
+```sql
+SELECT *
+FROM operations.AuditLogs
+WHERE Id + 1 = 50001;
+```
+
+**Optimized Query:**
+
+```sql
+SELECT *
+FROM operations.AuditLogs
+WHERE Id = 50000;
+```
+
+**Performance Comparison:**
+
+| Measurement | Before | After |
+|---|---:|---:|
+| Rows returned | 1 | 1 |
+| Logical Reads | 128,941 | 4 |
+| Physical Reads | 7 | 0 |
+| CPU Time | 7,701 ms | 0 ms |
+| Elapsed Time | 2,170 ms | 0 ms |
+
+**Analysis:**
+
+Moving the arithmetic operation from the indexed column to the constant value allowed SQL Server to perform a direct index lookup.
+
+Logical reads decreased from 128,941 to 4, a reduction of approximately 99.997%.
+
+Both queries returned the same row.
+
+
+
+### Task 7.5 — Optimize Implicit Data Type Conversion
+
+**Problem:**
+
+The `InvoiceNumber` column is `VARCHAR`, while the original Unicode string literal is `NVARCHAR`. SQL Server may implicitly convert the column during comparison, which can prevent efficient index usage.
+
+**Original Query:**
+
+```sql
+SELECT Id, TotalAmount, PaidAmount
+FROM finance.Invoices
+WHERE InvoiceNumber = N'LAB-INV-2026-000001';
+```
+
+**Optimized Query:**
+
+```sql
+SELECT Id, TotalAmount, PaidAmount
+FROM finance.Invoices
+WHERE InvoiceNumber = 'LAB-INV-2026-000001';
+```
+
+**Performance Comparison:**
+
+| Measurement | Before | After |
+|---|---:|---:|
+| Rows returned | 0 | 0 |
+| Logical Reads | 725 | 3 |
+| CPU Time | 63 ms | 0 ms |
+| Elapsed Time | 81 ms | 33 ms |
+
+**Analysis:**
+
+Using a `VARCHAR` literal matching the column's data type avoided the problematic implicit conversion and allowed more efficient index access. Logical reads decreased by approximately 99.6%.
+
+
+
+### Task 7.6 — Optimize Email Search
+
+**Problem:**
+
+The original query used `UPPER()` on both the `Email` column and the parameter.
+
+The database collation is `SQL_Latin1_General_CP1_CI_AS`. The `CI` means Case Insensitive, so SQL Server already compares uppercase and lowercase letters as equal.
+
+Therefore, `UPPER()` is unnecessary and makes the predicate non-SARGable.
+
+**Original Query:**
+
+```sql
+DECLARE @Email NVARCHAR(320) = N'it.admin@northbridge.edu';
+
+SELECT Id, FirstName, LastName
+FROM [identity].[Users]
+WHERE UPPER(Email) = UPPER(@Email);
+```
+
+**Optimized Query:**
+
+```sql
+DECLARE @Email NVARCHAR(320) = N'it.admin@northbridge.edu';
+
+SELECT Id, FirstName, LastName
+FROM [identity].[Users]
+WHERE Email = @Email;
+```
+
+**Performance Comparison:**
+
+| Measurement | Before | After |
+|---|---:|---:|
+| Rows returned | 1 | 1 |
+| Logical Reads | 1,009 | 3 |
+| CPU Time | 15 ms | 0 ms |
+| Elapsed Time | 31 ms | 0 ms |
+
+**Analysis:**
+
+Removing the unnecessary `UPPER()` function allowed SQL Server to use the `IX_Users_Email` index more efficiently.
+
+Logical reads decreased by approximately 99.7%, while both queries returned the same user.
+
+
+
+### Task 7.7 — Optional LastName Search
+
+**Problem:**
+
+The original query uses an optional parameter with an `OR` condition. This can make it harder for SQL Server to choose an efficient execution plan.
+
+**Before Optimization:**
+
+```sql
+DECLARE @LastName NVARCHAR(100) = N'Hassan';
+
+SELECT Id, FirstName, Email
+FROM [identity].[Users]
+WHERE (@LastName IS NULL OR LastName = @LastName);
+```
+
+- Rows returned: 839
+- Logical Reads: 1,267
+- Physical Reads: 0
+- CPU Time: 16 ms
+- Elapsed Time: 44 ms
+
+**After Optimization:**
+
+```sql
+DECLARE @LastName NVARCHAR(100) = N'Hassan';
+
+SELECT Id, FirstName, Email
+FROM [identity].[Users]
+WHERE (@LastName IS NULL OR LastName = @LastName)
+OPTION (RECOMPILE);
+```
+
+- Rows returned: 839
+- Logical Reads: 18
+- Physical Reads: 0
+- CPU Time: 16 ms
+- Elapsed Time: 44 ms
+
+**Explanation:**
+
+`OPTION (RECOMPILE)` allows SQL Server to compile the query using the current parameter value. When `@LastName` is not NULL, the optimizer can simplify the optional condition and use the `IX_Users_LastName` index more efficiently.
+
+**Result:**
+
+Logical reads decreased from 1,267 to 18, a reduction of approximately 98.58%, while returning the same 839 rows.
+
+
+
+### Task 7.8 — Avoid Functions on Indexed Columns
+
+**Problem:**
+
+The original query applies `CONVERT` to the `Id` column inside the WHERE condition. Applying a function to an indexed column can prevent SQL Server from using the index efficiently, resulting in an expensive scan.
+
+**Before Optimization:**
+
+```sql
+SELECT *
+FROM operations.AuditLogs
+WHERE CONVERT(VARCHAR(20), Id) = '50000';
+```
+
+- Rows returned: 1
+- Logical Reads: 441,275
+- Physical Reads: 3
+- Read-ahead Reads: 435,867
+- CPU Time: 8,954 ms
+- Elapsed Time: 2,102 ms
+
+**After Optimization:**
+
+```sql
+SELECT *
+FROM operations.AuditLogs
+WHERE Id = 50000;
+```
+
+- Rows returned: 1
+- Logical Reads: 4
+- Physical Reads: 0
+- Read-ahead Reads: 0
+- CPU Time: 0 ms
+- Elapsed Time: 0 ms
+
+**Explanation:**
+
+The optimized query compares the `Id` column directly with an integer value instead of converting the column to a string for every row.
+
+This allows SQL Server to use an efficient index access method, avoiding the expensive scan caused by the conversion.
+
+**Result:**
+
+Logical reads decreased from 441,275 to 4, a reduction of approximately 99.999%, while returning the same single row.
+
+
+
+
+Task-10
+
+We should use numeric IDs when performance, storage efficiency, and a centralized database are the main priorities.
+We should use GUIDs when distributed ID generation, independent systems, and easy data synchronization are important.
+The decision should depend on the system architecture, not just personal preference.
